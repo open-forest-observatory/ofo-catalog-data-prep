@@ -393,23 +393,30 @@ make_mission_details_map = function(mission_summary_foc,
 
 
 #### Make mission-level leaflet map of image points and flight path
+# show_species: if FALSE, species predictions are not displayed even if present in itd_points (e.g.
+# because the dataset is outside the forest type where the species model was trained)
 make_itd_map = function(itd_points,
                         bounds_polygons,
                         dataset_id,
                         website_static_path,
                         leaflet_header_files_dir,
-                        itd_map_dir) {
+                        itd_map_dir,
+                        show_species = TRUE) {
+
+  # Remove any bounds polygons without geometry
+  bounds_polygons = bounds_polygons[!st_is_empty(bounds_polygons), ]
 
   # Compute bounds: buffer in by 10 m (retained tree area), intersect if multiple polygons
   bounds = bounds_polygons |>
     transform_to_local_utm() |>
-    st_buffer(-10)
+    st_buffer(-10)  
   bounds = reduce(st_geometry(bounds), st_intersection) |>
     st_sfc(crs = st_crs(bounds)) |>
     st_transform(4326)
 
   # Prepare tree points
-  has_species = "species_prediction" %in% names(itd_points)
+  has_species = "species_prediction" %in% names(itd_points) && show_species
+  species_unavailable_text = if (show_species) "<i>coming soon</i>" else "<i>not available for this forest type</i>"
   has_live_dead = "live_dead_prediction" %in% names(itd_points)
 
   # Compute confidence levels before building popups
@@ -435,7 +442,7 @@ make_itd_map = function(itd_points,
       "<b>Height: </b>", height, " m<br>",
       "<b>Species prediction: </b>",
       if (has_species) ifelse(is.na(species_prediction), "Unknown", species_prediction)
-      else "<i>coming soon</i>",
+      else species_unavailable_text,
       if (has_species_conf)
         ifelse(is.na(species_confidence), "",
                paste0(" (", species_confidence, " confidence)"))
@@ -1587,9 +1594,16 @@ render_composite_details_page = function(
     previous_dataset_page_path,
     website_repo_content_path,
     composite_details_page_dir,
-    display_data = TRUE) {
+    display_data = TRUE,
+    species_predictions_beta = FALSE,
+    species_predictions_outside_forest_type = FALSE) {
 
   composite_id = unique(composite_summary_foc$composite_id)
+
+  # Page of an example composite with species predictions, linked when species predictions are not
+  # displayed because the composite is outside the focal forest type
+  species_example_page_path = paste0("/", composite_details_page_dir,
+                                     SPECIES_PREDICTION_EXAMPLE_COMPOSITE_ID, "/")
 
   # Get mission IDs (higher altitude first)
   composite_summary_foc = composite_summary_foc |>
@@ -1623,7 +1637,11 @@ render_composite_details_page = function(
       individual_mission_page_path_b = individual_mission_page_path_b,
       composite_details_map_path = composite_details_map_path,
       composite_details_datatable_path = composite_details_datatable_path,
-      withhold_from_training = any(composite_summary_foc$withhold_from_training %in% c(TRUE, "TRUE"))
+      withhold_from_training = any(composite_summary_foc$withhold_from_training %in% c(TRUE, "TRUE")),
+      species_predictions_beta = species_predictions_beta,
+      species_predictions_outside_forest_type = species_predictions_outside_forest_type,
+      species_example_composite_id = SPECIES_PREDICTION_EXAMPLE_COMPOSITE_ID,
+      species_example_page_path = species_example_page_path
     )
   )
 }
@@ -1677,9 +1695,14 @@ make_composite_details_page = function(composite_id_foc,
     composite_details_datatable_dir = composite_details_datatable_dir
   )
 
-  # Check for ITD data and create ITD map if exists and all constituent missions are forest-focused
+  # Check for ITD data and create ITD map if exists and all constituent missions are forest-focused.
+  # Species predictions are only displayed if the composite is in the focal forest type where the
+  # species model was trained (in_focal_forest_type_derived, added by 06b).
   itd_map_path = NA
   forest_focused = all(composite_summary_foc$forest_focused %in% c(TRUE, "TRUE"))
+  in_focal_forest_type = all(composite_summary_foc$in_focal_forest_type_derived %in% c(TRUE, "TRUE"))
+  species_predictions_beta = FALSE
+  species_predictions_outside_forest_type = FALSE
   product_urls = compute_s3_product_urls(
     dataset_id = composite_id_foc,
     s3_file_listing_foc = s3_file_listing_foc,
@@ -1707,8 +1730,13 @@ make_composite_details_page = function(composite_id_foc,
         dataset_id = composite_id_foc,
         website_static_path = website_static_path,
         leaflet_header_files_dir = leaflet_header_files_dir,
-        itd_map_dir = composite_itd_map_dir
+        itd_map_dir = composite_itd_map_dir,
+        show_species = in_focal_forest_type
       )
+
+      # Which species prediction message to show at the top of the page
+      species_predictions_outside_forest_type = !in_focal_forest_type
+      species_predictions_beta = in_focal_forest_type && "species_prediction" %in% names(ttops)
 
       unlink(ttops_tempfile)
     }
@@ -1733,7 +1761,9 @@ make_composite_details_page = function(composite_id_foc,
     previous_dataset_page_path = previous_dataset_page_path,
     website_repo_content_path = website_content_path,
     composite_details_page_dir = composite_details_page_dir,
-    display_data = TRUE
+    display_data = TRUE,
+    species_predictions_beta = species_predictions_beta,
+    species_predictions_outside_forest_type = species_predictions_outside_forest_type
   )
 
   gc()

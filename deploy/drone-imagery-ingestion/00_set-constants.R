@@ -233,9 +233,12 @@ WEBSITE_REPO_PATH = "ofo-website-3"
 # Path to the plot details template page within this repo
 MISSION_DETAILS_TEMPLATE_FILEPATH = fs::path("deploy/drone-imagery-ingestion/10_drone-mission-web-catalog/templates/drone-mission-details.md")
 
+# The website's data/drone page is a landing page that links to the single-mission catalog
+# (data/drone/single-mission/) and the composite catalog (data/drone/composites/).
+
 # Path to plot details dir relative to the 'content' dir in the website repo. No leading slash but
 # trailing slash
-MISSION_DETAILS_PAGE_DIR = "data/drone/mission-details/"
+MISSION_DETAILS_PAGE_DIR = "data/drone/single-mission/mission-details/"
 
 # Path to static website files dirs within website repo relative to 'static'. Leading slash but no
 # trailing slash
@@ -267,6 +270,11 @@ POST_CURATION_IMAGE_METADATA_FILEPATH = file.path(BASE_DATA_PATH, "05_drone-imag
 # Lists of mission and plot IDs to withhold from broad-scale ML training (save for testing)
 MISSIONS_TO_WITHHOLD_FILEPATH = file.path(BASE_DATA_PATH, "stratification-data/strat-output/withheld_drone_mission_ids_v1.csv")
 
+# Polygon defining the focal forest type (conifer, excluding red fir and lodgepole pine) in which
+# the tree species prediction model was trained. Used to flag missions where species predictions
+# should be displayed.
+FOCAL_FOREST_TYPE_POLYGON_FILEPATH = file.path(BASE_DATA_PATH, "stratification-data/data-layers-for-strat/focal-conifer-mask_no-RF-LP.gpkg")
+
 # For internal curation site generation
 # Set both to empty strings ("") if not using secondary metadata/override functionality
 SECONDARY_IMAGE_METADATA_FILEPATH = file.path(BASE_DATA_PATH, "05_drone-imagery-web-catalog/01_metadata/pre-curation/image-metadata_previous-curation-records_2025-04-19.gpkg")
@@ -297,7 +305,10 @@ COMPOSITE_S3_LISTING_FILEPATH = file.path(BASE_DATA_PATH, "05_drone-imagery-web-
 
 COMPOSITE_MISSION_DETAILS_TEMPLATE_FILEPATH = fs::path("deploy/drone-imagery-ingestion/10_drone-mission-web-catalog/templates/drone-composite-mission-details.md")
 COMPOSITE_MISSION_CATALOG_TEMPLATE_FILEPATH = fs::path("deploy/drone-imagery-ingestion/10_drone-mission-web-catalog/templates/drone-composite-mission-catalog.html")
-COMPOSITE_MISSION_DETAILS_PAGE_DIR = "data/drone-composites/mission-details/"
+# Composite catalog listing page and details dir, relative to the 'content' dir in the website repo.
+# No leading slash but trailing slash
+COMPOSITE_MISSION_CATALOG_PAGE_DIR = "data/drone/composites/"
+COMPOSITE_MISSION_DETAILS_PAGE_DIR = "data/drone/composites/mission-details/"
 
 COMPOSITE_DATATABLE_HEADER_FILES_DIR = "/datatable-header-files_drone-composite-catalog"
 COMPOSITE_LEAFLET_HEADER_FILES_DIR = "/leaflet-header-files_drone-composite-catalog"
@@ -308,5 +319,9 @@ COMPOSITE_MISSION_CATALOG_MAP_FILENAME = "drone-composite-catalog-map.html"
 COMPOSITE_MISSION_DETAILS_DATATABLE_DIR = "/drone-composite-details-datatables"
 COMPOSITE_MISSION_DETAILS_MAP_DIR = "/drone-composite-details-maps"
 COMPOSITE_ITD_MAP_DIR = "/composite-itd-maps"
+
+# Composite in the focal forest type with species predictions, linked from the pages of composites
+# outside the focal forest type as an example of species predictions
+SPECIES_PREDICTION_EXAMPLE_COMPOSITE_ID = "000100_000101"
 
 # nolint end

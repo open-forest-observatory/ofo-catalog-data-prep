@@ -23,6 +23,11 @@ source("src/web-catalog-creation_drone-imagery-catalog.R")
 
 # Load the composite mission polygons and points metadata
 composite_polygons_w_metadata = st_read(COMPOSITE_MISSION_METADATA_FILEPATH)
+
+# Species predictions are displayed only for composites in the focal forest type, flagged by 06b
+if (!("in_focal_forest_type_derived" %in% names(composite_polygons_w_metadata))) {
+  stop("Composite metadata is missing in_focal_forest_type_derived; run 06b before this script")
+}
 composite_points = st_read(COMPOSITE_IMAGE_METADATA_FILEPATH)
 
 # Save header library files required by embedded HTML datatables and leaflet maps
@@ -57,7 +62,7 @@ m = make_composite_catalog_map(
 
 # Copy the listing page template to the website content directory
 listing_template_source = COMPOSITE_MISSION_CATALOG_TEMPLATE_FILEPATH
-listing_template_dest = file.path(WEBSITE_CONTENT_PATH, "data/drone-composites/_index.html")
+listing_template_dest = file.path(WEBSITE_CONTENT_PATH, COMPOSITE_MISSION_CATALOG_PAGE_DIR, "_index.html")
 dir.create(dirname(listing_template_dest), recursive = TRUE, showWarnings = FALSE)
 file.copy(listing_template_source, listing_template_dest, overwrite = TRUE)
 
