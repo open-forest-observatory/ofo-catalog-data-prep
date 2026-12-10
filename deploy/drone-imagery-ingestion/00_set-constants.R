@@ -233,9 +233,12 @@ WEBSITE_REPO_PATH = "ofo-website-3"
 # Path to the plot details template page within this repo
 MISSION_DETAILS_TEMPLATE_FILEPATH = fs::path("deploy/drone-imagery-ingestion/10_drone-mission-web-catalog/templates/drone-mission-details.md")
 
+# The website's data/drone page is a landing page that links to the single-mission catalog
+# (data/drone/single-mission/) and the composite catalog (data/drone/composites/).
+
 # Path to plot details dir relative to the 'content' dir in the website repo. No leading slash but
 # trailing slash
-MISSION_DETAILS_PAGE_DIR = "data/drone/mission-details/"
+MISSION_DETAILS_PAGE_DIR = "data/drone/single-mission/mission-details/"
 
 # Path to static website files dirs within website repo relative to 'static'. Leading slash but no
 # trailing slash
@@ -302,7 +305,10 @@ COMPOSITE_S3_LISTING_FILEPATH = file.path(BASE_DATA_PATH, "05_drone-imagery-web-
 
 COMPOSITE_MISSION_DETAILS_TEMPLATE_FILEPATH = fs::path("deploy/drone-imagery-ingestion/10_drone-mission-web-catalog/templates/drone-composite-mission-details.md")
 COMPOSITE_MISSION_CATALOG_TEMPLATE_FILEPATH = fs::path("deploy/drone-imagery-ingestion/10_drone-mission-web-catalog/templates/drone-composite-mission-catalog.html")
-COMPOSITE_MISSION_DETAILS_PAGE_DIR = "data/drone-composites/mission-details/"
+# Composite catalog listing page and details dir, relative to the 'content' dir in the website repo.
+# No leading slash but trailing slash
+COMPOSITE_MISSION_CATALOG_PAGE_DIR = "data/drone/composites/"
+COMPOSITE_MISSION_DETAILS_PAGE_DIR = "data/drone/composites/mission-details/"
 
 COMPOSITE_DATATABLE_HEADER_FILES_DIR = "/datatable-header-files_drone-composite-catalog"
 COMPOSITE_LEAFLET_HEADER_FILES_DIR = "/leaflet-header-files_drone-composite-catalog"

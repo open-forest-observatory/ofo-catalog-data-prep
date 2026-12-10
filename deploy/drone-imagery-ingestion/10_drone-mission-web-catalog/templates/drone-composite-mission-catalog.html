@@ -24,7 +24,17 @@ sections:
           <div class="row justify-content-center">
           <div class="col-xl-10">
 
-          This catalog features composite drone missions — pairs of overlapping flights at different altitudes that are processed together for unified data products. Visit the [main drone imagery catalog](/data/drone/) for individual missions.
+          This catalog features composite drone missions — pairs of overlapping flights at different altitudes that are processed together for unified data products. Visit the [single-mission catalog](/data/drone/single-mission/) for individual missions.
+
+          **Important data use restriction:** The OFO has designated a stratified subset of
+          approximately 20% of drone missions to be excluded from training ML models that are
+          intended for use by the broader forest mapping/ML community. For such applications, these
+          missions are reserved for use as test data for model evaluation and intercomparison. A
+          composite mission is excluded from training if either of its constituent missions is
+          excluded. Excluded missions are indicated by the value 'true' in the composite mission
+          metadata column 'withheld_from_training'. See our
+          [documentation](/data/withholding-stratification-procedure) of the data withholding
+          stratification procedure.
 
           </div>
           </div>

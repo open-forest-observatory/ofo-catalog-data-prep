@@ -62,7 +62,7 @@ m = make_composite_catalog_map(
 
 # Copy the listing page template to the website content directory
 listing_template_source = COMPOSITE_MISSION_CATALOG_TEMPLATE_FILEPATH
-listing_template_dest = file.path(WEBSITE_CONTENT_PATH, "data/drone-composites/_index.html")
+listing_template_dest = file.path(WEBSITE_CONTENT_PATH, COMPOSITE_MISSION_CATALOG_PAGE_DIR, "_index.html")
 dir.create(dirname(listing_template_dest), recursive = TRUE, showWarnings = FALSE)
 file.copy(listing_template_source, listing_template_dest, overwrite = TRUE)
 
