@@ -28,6 +28,16 @@ profile: false
 
 {% endif -%}
 
+{% if species_predictions_outside_forest_type -%}
+<p style="color: red; line-height: 125%; text-align:center;">No species predictions for this composite mission because it is outside the California yellow pine&ndash;mixed-conifer forest type. Predictions for all forest types are planned for 2027. For species prediction examples, see mixed-conifer forest missions, such as <a href="{* species_example_page_path *}">{* species_example_composite_id *}</a>.</p>
+
+{% endif -%}
+
+{% if species_predictions_beta -%}
+<p style="color: red; line-height: 125%; text-align:center;">Species predictions are in beta and currently assume that all trees are one of 8 common species. Predictions for all species are planned for 2027.</p>
+
+{% endif -%}
+
 ## Constituent missions
 
 This composite mission combines two overlapping drone missions flown at different altitudes:

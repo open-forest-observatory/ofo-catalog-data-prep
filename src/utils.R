@@ -30,9 +30,17 @@ compute_confidence_level = function(frac, n_preds) {
 
 ### **** UTILS from below this line were copied from the ofo-r repo ****
 
-# Reproject a sf object into the CRS representing its local UTM zone
+# Reproject a sf object into the CRS representing its local UTM zone. Features with empty geometry
+# are ignored when determining the UTM zone (and remain empty in the output); at least one feature
+# must have non-empty geometry.
 transform_to_local_utm = function(sf) {
-  geo = sf::st_transform(sf, 4326)
+  geoms = sf::st_geometry(sf)
+  geoms = geoms[!sf::st_is_empty(geoms)]
+  if (length(geoms) == 0) {
+    stop("Cannot determine local UTM zone: all features have empty geometry")
+  }
+
+  geo = sf::st_transform(geoms, 4326)
   geo_noz = sf::st_zm(geo, drop = TRUE)
   lonlat = sf::st_centroid(geo_noz) |> sf::st_coordinates()
   utm = lonlat_to_utm_epsg(lonlat)

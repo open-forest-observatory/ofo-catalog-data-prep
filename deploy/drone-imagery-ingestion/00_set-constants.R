@@ -267,6 +267,11 @@ POST_CURATION_IMAGE_METADATA_FILEPATH = file.path(BASE_DATA_PATH, "05_drone-imag
 # Lists of mission and plot IDs to withhold from broad-scale ML training (save for testing)
 MISSIONS_TO_WITHHOLD_FILEPATH = file.path(BASE_DATA_PATH, "stratification-data/strat-output/withheld_drone_mission_ids_v1.csv")
 
+# Polygon defining the focal forest type (conifer, excluding red fir and lodgepole pine) in which
+# the tree species prediction model was trained. Used to flag missions where species predictions
+# should be displayed.
+FOCAL_FOREST_TYPE_POLYGON_FILEPATH = file.path(BASE_DATA_PATH, "stratification-data/data-layers-for-strat/focal-conifer-mask_no-RF-LP.gpkg")
+
 # For internal curation site generation
 # Set both to empty strings ("") if not using secondary metadata/override functionality
 SECONDARY_IMAGE_METADATA_FILEPATH = file.path(BASE_DATA_PATH, "05_drone-imagery-web-catalog/01_metadata/pre-curation/image-metadata_previous-curation-records_2025-04-19.gpkg")
@@ -308,5 +313,9 @@ COMPOSITE_MISSION_CATALOG_MAP_FILENAME = "drone-composite-catalog-map.html"
 COMPOSITE_MISSION_DETAILS_DATATABLE_DIR = "/drone-composite-details-datatables"
 COMPOSITE_MISSION_DETAILS_MAP_DIR = "/drone-composite-details-maps"
 COMPOSITE_ITD_MAP_DIR = "/composite-itd-maps"
+
+# Composite in the focal forest type with species predictions, linked from the pages of composites
+# outside the focal forest type as an example of species predictions
+SPECIES_PREDICTION_EXAMPLE_COMPOSITE_ID = "000100_000101"
 
 # nolint end
