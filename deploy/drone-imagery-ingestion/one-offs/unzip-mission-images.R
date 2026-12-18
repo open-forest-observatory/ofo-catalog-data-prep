@@ -5,13 +5,15 @@
 #
 # Workflow (one mission at a time, to limit local disk use):
 #   1. List all {mission_id}/images/{mission_id}_images.zip files under the remote path
-#   2. Download all *_mission-metadata.gpkg files and keep only missions whose project_id is in
-#      PROJECT_IDS
+#   2. Download the compiled mission metadata ({remote_path}/metadata-missions-compiled.gpkg) and
+#      keep only missions whose project_id is in PROJECT_IDS
 #   3. For each mission:
 #      a. Skip it if images/full/ already contains files (unless --overwrite)
 #      b. Download the zip to a local temp dir (rclone copyto)
 #      c. Unzip it locally (the zip contents are at its root, as created by
 #         02_raw-imagery-file-prep/src/10_raw-imagery-thumbnails-and-zip.R), then delete the zip
+#      c2. Strip the IFD1 block (embedded thumbnail) from each JPG with exiftool, in place, since
+#          images with it don't open well in some viewers
 #      d. Upload the unzipped files to {mission_id}/images/full/ (rclone copy)
 #      e. Verify that every local file is present on the remote with the same size (rclone check)
 #      f. Delete the local files
@@ -52,7 +54,8 @@ source("deploy/drone-imagery-ingestion/00_set-constants.R")
 
 ZIP_PATTERN = "/*/images/*_images.zip"
 FULL_SUBDIR = "full"
-METADATA_PATTERN = "*_mission-metadata.gpkg"
+COMPILED_METADATA_FILENAME = "metadata-missions-compiled.gpkg"
+MISSION_ID_COL = "mission_id"
 PROJECT_ID_COL = "project_id"
 # Only missions in these projects are processed (overridable with --projects)
 PROJECT_IDS = c("20260520-0011")
@@ -91,6 +94,7 @@ LOG_FILEPATH = file.path(
 RCLONE_TRANSFER_FLAGS = "--transfers 32 --checkers 32 --retries 5 --retries-sleep=15s"
 
 if (Sys.which("unzip") == "") stop("`unzip` is not installed or not on the PATH")
+if (Sys.which("exiftool") == "") stop("`exiftool` is not installed or not on the PATH")
 
 cat("Remote path:", REMOTE_PATH, "\n")
 cat("Dry run:", DRY_RUN, "\n")
@@ -101,18 +105,6 @@ cat("Limit:", LIMIT, "\n\n")
 
 
 # ---- Functions
-
-# Read the project ID(s) of one mission from its mission-metadata gpkg. Composite mission files
-# have one row per constituent mission, so this can return several IDs.
-read_project_ids = function(local_path) {
-  layers = st_layers(local_path)$name
-  if (length(layers) != 1) {
-    stop("Expected exactly 1 layer in ", local_path, ", found ", length(layers))
-  }
-  gdf = st_read(local_path, layer = layers[1], quiet = TRUE)
-  if (!(PROJECT_ID_COL %in% names(gdf))) stop("No '", PROJECT_ID_COL, "' column in ", local_path)
-  unique(gdf[[PROJECT_ID_COL]])
-}
 
 # Count the files under a remote directory (0 if it doesn't exist)
 count_remote_files = function(remote_dir) {
@@ -161,6 +153,14 @@ unzip_mission_images = function(zip_rel_path, remote_path, work_dir, rclone_flag
         stop("The zip lists ", n_zip_entries, " files but ", n_files_unzipped, " were unzipped")
       }
       if (n_files_unzipped == 0) stop("The zip contains no files")
+
+      # Strip the IFD1 block (embedded thumbnail) from every JPG, in place, so the images open
+      # properly in viewers. -ext matches case-insensitively, so this covers .JPG and .jpg.
+      command = paste(
+        "exiftool -q -IFD1:all= -overwrite_original -r -ext jpg", shQuote(local_unzip_dir)
+      )
+      exit_code = system(command)
+      if (exit_code != 0) stop("exiftool IFD1 removal failed with exit code ", exit_code)
 
       # Upload
       command = paste("rclone copy", shQuote(local_unzip_dir), shQuote(remote_full_dir), rclone_flags)
@@ -213,29 +213,24 @@ zips = tibble(zip_path = zip_listing) |>
   # Keep only zips named after their own mission folder
   filter(basename(zip_path) == paste0(mission_id, "_images.zip"))
 
-# Restrict to missions in PROJECT_IDS, using the project_id in each mission's metadata gpkg
-cat("Downloading mission metadata to look up project IDs...\n")
-metadata_dir = file.path(WORK_DIR, "mission-metadata")
-unlink(metadata_dir, recursive = TRUE, force = TRUE)
-dir.create(metadata_dir, recursive = TRUE, showWarnings = FALSE)
-command = paste(
-  "rclone copy", shQuote(REMOTE_PATH), shQuote(metadata_dir),
-  "--include", shQuote(METADATA_PATTERN), RCLONE_TRANSFER_FLAGS
-)
+# Restrict to missions in PROJECT_IDS, using the compiled mission metadata file
+cat("Downloading compiled mission metadata to look up project IDs...\n")
+remote_metadata = paste0(REMOTE_PATH, COMPILED_METADATA_FILENAME)
+local_metadata = file.path(WORK_DIR, COMPILED_METADATA_FILENAME)
+unlink(local_metadata)
+command = paste("rclone copyto", shQuote(remote_metadata), shQuote(local_metadata), RCLONE_TRANSFER_FLAGS)
 exit_code = system(command)
-if (exit_code != 0) stop("rclone download of mission metadata failed with exit code ", exit_code)
+if (exit_code != 0) stop("rclone download of ", remote_metadata, " failed with exit code ", exit_code)
 
-metadata_files = list.files(metadata_dir, pattern = "_mission-metadata\\.gpkg$", recursive = TRUE)
-mission_projects = tibble(
-  mission_id = str_split_i(metadata_files, "/", 1),
-  project_ids = map(file.path(metadata_dir, metadata_files), read_project_ids, .progress = TRUE)
-)
-unlink(metadata_dir, recursive = TRUE, force = TRUE)
+mission_metadata = st_read(local_metadata, quiet = TRUE) |> st_drop_geometry()
+unlink(local_metadata)
+missing_cols = setdiff(c(MISSION_ID_COL, PROJECT_ID_COL), names(mission_metadata))
+if (length(missing_cols) > 0) {
+  stop("Compiled mission metadata is missing column(s): ", paste(missing_cols, collapse = ", "))
+}
 
-project_missions = mission_projects |>
-  filter(map_lgl(project_ids, ~ any(.x %in% PROJECT_IDS))) |>
-  pull(mission_id) |>
-  unique()
+in_projects = mission_metadata[[PROJECT_ID_COL]] %in% PROJECT_IDS
+project_missions = unique(as.character(mission_metadata[[MISSION_ID_COL]][in_projects]))
 if (length(project_missions) == 0) {
   stop("No missions found with project ID in: ", paste(PROJECT_IDS, collapse = ", "))
 }
