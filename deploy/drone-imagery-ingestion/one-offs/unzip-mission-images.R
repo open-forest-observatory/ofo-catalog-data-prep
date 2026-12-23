@@ -3,7 +3,7 @@
 # {mission_id}/images/full/. The zip itself is left in place. Only missions belonging to the
 # project(s) in PROJECT_IDS (or --projects) are processed; use --projects=all for every mission.
 #
-# Workflow (one mission at a time, to limit local disk use):
+# Workflow (up to --workers missions at a time; each needs local disk space for its images):
 #   1. List all {mission_id}/images/{mission_id}_images.zip files under the remote path
 #   2. Download the compiled mission metadata ({remote_path}/metadata-missions-compiled.gpkg) and
 #      keep only missions whose project_id is in PROJECT_IDS (skipped with --projects=all)
@@ -17,21 +17,27 @@
 #      d. Upload the unzipped files to {mission_id}/images/full/ (rclone copy)
 #      e. Verify that every local file is present on the remote with the same size (rclone check)
 #      f. Delete the local files
-#   4. Write a CSV log of what was done to each mission (also written after each mission, so it
-#      survives an interrupted run)
+#   4. Write a CSV log of what was done to each mission. Each mission's log row is also written to its
+#      own file in a "_partial" folder as it finishes, so progress survives an interrupted run. The
+#      folder is deleted once the full log is written.
 #
 # Note on resuming: a mission is skipped when images/full/ has any files in it. If a run is killed
-# partway through uploading a mission, re-run that mission with --overwrite --missions=<id>
-# (missions marked "error" in the log are also candidates for this).
+# partway through, up to --workers missions may be partially uploaded; re-run them with
+# --overwrite --missions=<ids>. They are among the missions with no file in the "_partial" log folder.
+# (Missions marked "error" in the log are also candidates for this.)
 #
 # Assumes the rclone remote is already configured on this machine and that `unzip` is installed.
 # If the rclone config is password-protected, run from the command line with `Rscript` (so rclone
-# can prompt) or set RCLONE_CONFIG_PASS in the environment first.
+# can prompt) or set RCLONE_CONFIG_PASS in the environment first. With more than one worker, setting
+# RCLONE_CONFIG_PASS is required, since parallel workers can't prompt.
+#
+# Parallelization uses forked processes, so it needs Linux/macOS and `Rscript`; in RStudio, missions are
+# processed one at a time.
 #
 # Usage (from the repo root):
 #   Rscript deploy/drone-imagery-ingestion/one-offs/unzip-mission-images.R \
 #     [remote_path] [--dry-run] [--overwrite] [--projects=20260520-0011] [--missions=000001,000002]
-#     [--limit=N]
+#     [--limit=N] [--workers=4]
 #
 #   remote_path: rclone remote path containing the mission folders, e.g.
 #     "js2s3:/ofo-public/drone/missions_03/". Defaults to RCLONE_REMOTE:REMOTE_MISSIONS_DIR from
@@ -45,9 +51,11 @@
 #     (including missions that are missing from the compiled metadata or have no project ID).
 #   --missions: comma-separated mission IDs to further restrict processing to.
 #   --limit: process at most N missions (after filtering and skipping); useful for a test run.
+#   --workers: number of missions to process in parallel (default 4). Use fewer if local disk is tight.
 
 library(sf)
 library(tidyverse)
+library(furrr)
 
 source("deploy/drone-imagery-ingestion/00_set-constants.R")
 
@@ -81,6 +89,9 @@ if (ALL_PROJECTS && length(PROJECT_IDS) > 1) {
 }
 LIMIT = get_flag_value(args, "--limit")
 LIMIT = if (is.null(LIMIT)) Inf else as.integer(LIMIT)
+N_WORKERS = get_flag_value(args, "--workers")
+N_WORKERS = if (is.null(N_WORKERS)) 4L else suppressWarnings(as.integer(N_WORKERS))
+if (is.na(N_WORKERS) || N_WORKERS < 1) stop("--workers must be a positive integer")
 
 positional_args = args[!startsWith(args, "--")]
 REMOTE_PATH = if (length(positional_args) > 0) {
@@ -96,8 +107,13 @@ LOG_FILEPATH = file.path(
   WORK_DIR,
   paste0("unzip-images-log_", format(Sys.time(), "%Y%m%d-%H%M%S"), ".csv")
 )
+PARTIAL_LOG_DIR = sub("\\.csv$", "_partial", LOG_FILEPATH)
 
-RCLONE_TRANSFER_FLAGS = "--transfers 32 --checkers 32 --retries 5 --retries-sleep=15s"
+# Split 32 total rclone transfers/checkers among the parallel workers
+RCLONE_THREADS = max(1, 32 %/% N_WORKERS)
+RCLONE_TRANSFER_FLAGS = paste(
+  "--transfers", RCLONE_THREADS, "--checkers", RCLONE_THREADS, "--retries 5 --retries-sleep=15s"
+)
 
 if (Sys.which("unzip") == "") stop("`unzip` is not installed or not on the PATH")
 if (Sys.which("exiftool") == "") stop("`exiftool` is not installed or not on the PATH")
@@ -107,7 +123,8 @@ cat("Dry run:", DRY_RUN, "\n")
 cat("Overwrite:", OVERWRITE, "\n")
 cat("Project IDs:", paste(PROJECT_IDS, collapse = ", "), "\n")
 cat("Mission filter:", if (is.null(MISSION_FILTER)) "none" else paste(MISSION_FILTER, collapse = ", "), "\n")
-cat("Limit:", LIMIT, "\n\n")
+cat("Limit:", LIMIT, "\n")
+cat("Workers:", N_WORKERS, "\n\n")
 
 
 # ---- Functions
@@ -176,7 +193,7 @@ unzip_mission_images = function(zip_rel_path, remote_path, work_dir, rclone_flag
       # Verify every local file is on the remote with the same size
       command = paste(
         "rclone check", shQuote(local_unzip_dir), shQuote(remote_full_dir),
-        "--one-way --size-only --checkers 32"
+        "--one-way --size-only --checkers", RCLONE_THREADS
       )
       exit_code = system(command)
       if (exit_code != 0) stop("rclone check after upload failed with exit code ", exit_code)
@@ -205,6 +222,7 @@ unzip_mission_images = function(zip_rel_path, remote_path, work_dir, rclone_flag
 # ---- Processing
 
 dir.create(WORK_DIR, recursive = TRUE, showWarnings = FALSE)
+future::plan(multicore, workers = N_WORKERS)
 
 # 1. List the image zips. The leading "/" anchors the pattern to the remote path, so only zips at
 # exactly {mission_id}/images/ match.
@@ -266,7 +284,7 @@ if (OVERWRITE) {
   zips$n_existing_full = NA_integer_
 } else {
   cat("Checking for existing images/", FULL_SUBDIR, "/ folders...\n", sep = "")
-  zips$n_existing_full = map_int(
+  zips$n_existing_full = future_map_int(
     zips$mission_id,
     ~ count_remote_files(paste0(REMOTE_PATH, .x, "/images/", FULL_SUBDIR, "/")),
     .progress = TRUE
@@ -293,19 +311,28 @@ if (DRY_RUN) {
     to_process |> transmute(mission_id, zip_path, status = "would process (dry run)")
   )
 } else {
-  # 3. Process each mission, writing the log after each one so it survives an interruption
-  for (i in seq_len(nrow(to_process))) {
-    cat("\n**** [", i, "/", nrow(to_process), "] Mission ", to_process$mission_id[i], " ****\n", sep = "")
-    res = unzip_mission_images(to_process$zip_path[i], REMOTE_PATH, WORK_DIR, RCLONE_TRANSFER_FLAGS)
-    if (res$status == "error") cat("ERROR:", res$error, "\n")
-    log_df = bind_rows(log_df, res)
-    write_csv(log_df, LOG_FILEPATH)
-  }
+  # 3. Process missions in parallel. Each writes its own log row, so progress survives an interruption
+  # without the workers sharing a file.
+  dir.create(PARTIAL_LOG_DIR, showWarnings = FALSE)
+  results = future_map(
+    to_process$zip_path,
+    function(zip_path) {
+      res = unzip_mission_images(zip_path, REMOTE_PATH, WORK_DIR, RCLONE_TRANSFER_FLAGS)
+      write_csv(res, file.path(PARTIAL_LOG_DIR, paste0(res$mission_id, ".csv")))
+      if (res$status == "error") message("ERROR in mission ", res$mission_id, ": ", res$error)
+      res
+    },
+    .progress = TRUE,
+    # Hand out missions one at a time, since they vary a lot in size
+    .options = furrr_options(scheduling = Inf)
+  )
+  log_df = bind_rows(log_df, results)
 }
 
 
 # 4. Write log and summarize
 write_csv(log_df, LOG_FILEPATH)
+unlink(PARTIAL_LOG_DIR, recursive = TRUE)
 cat("\nSummary:\n")
 print(count(log_df, status))
 cat("\nLog written to", LOG_FILEPATH, "\n")
