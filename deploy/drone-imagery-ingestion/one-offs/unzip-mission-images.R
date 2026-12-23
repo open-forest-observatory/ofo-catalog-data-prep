@@ -1,12 +1,12 @@
 # Purpose: For every mission under a given remote path, unzip the mission's image zip
 # ({mission_id}/images/{mission_id}_images.zip) and upload its contents, unzipped, to
 # {mission_id}/images/full/. The zip itself is left in place. Only missions belonging to the
-# project(s) in PROJECT_IDS (or --projects) are processed.
+# project(s) in PROJECT_IDS (or --projects) are processed; use --projects=all for every mission.
 #
 # Workflow (one mission at a time, to limit local disk use):
 #   1. List all {mission_id}/images/{mission_id}_images.zip files under the remote path
 #   2. Download the compiled mission metadata ({remote_path}/metadata-missions-compiled.gpkg) and
-#      keep only missions whose project_id is in PROJECT_IDS
+#      keep only missions whose project_id is in PROJECT_IDS (skipped with --projects=all)
 #   3. For each mission:
 #      a. Skip it if images/full/ already contains files (unless --overwrite)
 #      b. Download the zip to a local temp dir (rclone copyto)
@@ -41,6 +41,8 @@
 #   --overwrite: process missions even if images/full/ already has files. Existing files with the
 #     same name are replaced; other files already in images/full/ are left alone.
 #   --projects: comma-separated project IDs to restrict processing to. Defaults to PROJECT_IDS.
+#     Use --projects=all to process every mission that has an image zip, regardless of project
+#     (including missions that are missing from the compiled metadata or have no project ID).
 #   --missions: comma-separated mission IDs to further restrict processing to.
 #   --limit: process at most N missions (after filtering and skipping); useful for a test run.
 
@@ -73,6 +75,10 @@ MISSION_FILTER = get_flag_value(args, "--missions")
 if (!is.null(MISSION_FILTER)) MISSION_FILTER = trimws(strsplit(MISSION_FILTER, ",")[[1]])
 PROJECTS_ARG = get_flag_value(args, "--projects")
 if (!is.null(PROJECTS_ARG)) PROJECT_IDS = trimws(strsplit(PROJECTS_ARG, ",")[[1]])
+ALL_PROJECTS = "all" %in% tolower(PROJECT_IDS)
+if (ALL_PROJECTS && length(PROJECT_IDS) > 1) {
+  stop("--projects=all cannot be combined with specific project IDs")
+}
 LIMIT = get_flag_value(args, "--limit")
 LIMIT = if (is.null(LIMIT)) Inf else as.integer(LIMIT)
 
@@ -214,32 +220,37 @@ zips = tibble(zip_path = zip_listing) |>
   filter(basename(zip_path) == paste0(mission_id, "_images.zip"))
 
 # Restrict to missions in PROJECT_IDS, using the compiled mission metadata file
-cat("Downloading compiled mission metadata to look up project IDs...\n")
-remote_metadata = paste0(REMOTE_PATH, COMPILED_METADATA_FILENAME)
-local_metadata = file.path(WORK_DIR, COMPILED_METADATA_FILENAME)
-unlink(local_metadata)
-command = paste("rclone copyto", shQuote(remote_metadata), shQuote(local_metadata), RCLONE_TRANSFER_FLAGS)
-exit_code = system(command)
-if (exit_code != 0) stop("rclone download of ", remote_metadata, " failed with exit code ", exit_code)
+# (unless processing all projects)
+if (ALL_PROJECTS) {
+  cat("Processing all projects; missions with an image zip:", nrow(zips), "\n")
+} else {
+  cat("Downloading compiled mission metadata to look up project IDs...\n")
+  remote_metadata = paste0(REMOTE_PATH, COMPILED_METADATA_FILENAME)
+  local_metadata = file.path(WORK_DIR, COMPILED_METADATA_FILENAME)
+  unlink(local_metadata)
+  command = paste("rclone copyto", shQuote(remote_metadata), shQuote(local_metadata), RCLONE_TRANSFER_FLAGS)
+  exit_code = system(command)
+  if (exit_code != 0) stop("rclone download of ", remote_metadata, " failed with exit code ", exit_code)
 
-mission_metadata = st_read(local_metadata, quiet = TRUE) |> st_drop_geometry()
-unlink(local_metadata)
-missing_cols = setdiff(c(MISSION_ID_COL, PROJECT_ID_COL), names(mission_metadata))
-if (length(missing_cols) > 0) {
-  stop("Compiled mission metadata is missing column(s): ", paste(missing_cols, collapse = ", "))
-}
+  mission_metadata = st_read(local_metadata, quiet = TRUE) |> st_drop_geometry()
+  unlink(local_metadata)
+  missing_cols = setdiff(c(MISSION_ID_COL, PROJECT_ID_COL), names(mission_metadata))
+  if (length(missing_cols) > 0) {
+    stop("Compiled mission metadata is missing column(s): ", paste(missing_cols, collapse = ", "))
+  }
 
-in_projects = mission_metadata[[PROJECT_ID_COL]] %in% PROJECT_IDS
-project_missions = unique(as.character(mission_metadata[[MISSION_ID_COL]][in_projects]))
-if (length(project_missions) == 0) {
-  stop("No missions found with project ID in: ", paste(PROJECT_IDS, collapse = ", "))
+  in_projects = mission_metadata[[PROJECT_ID_COL]] %in% PROJECT_IDS
+  project_missions = unique(as.character(mission_metadata[[MISSION_ID_COL]][in_projects]))
+  if (length(project_missions) == 0) {
+    stop("No missions found with project ID in: ", paste(PROJECT_IDS, collapse = ", "))
+  }
+  no_zip = setdiff(project_missions, zips$mission_id)
+  if (length(no_zip) > 0) {
+    warning(length(no_zip), " mission(s) in the project(s) have no image zip: ", paste(no_zip, collapse = ", "))
+  }
+  zips = zips |> filter(mission_id %in% project_missions)
+  cat("Missions in project(s) with an image zip:", nrow(zips), "\n")
 }
-no_zip = setdiff(project_missions, zips$mission_id)
-if (length(no_zip) > 0) {
-  warning(length(no_zip), " mission(s) in the project(s) have no image zip: ", paste(no_zip, collapse = ", "))
-}
-zips = zips |> filter(mission_id %in% project_missions)
-cat("Missions in project(s) with an image zip:", nrow(zips), "\n")
 
 if (!is.null(MISSION_FILTER)) {
   not_found = setdiff(MISSION_FILTER, zips$mission_id)
