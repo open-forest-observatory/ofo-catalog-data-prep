@@ -8,7 +8,9 @@
 #   2. Download the compiled mission metadata ({remote_path}/metadata-missions-compiled.gpkg) and
 #      keep only missions whose project_id is in PROJECT_IDS (skipped with --projects=all)
 #   3. For each mission:
-#      a. Skip it if images/full/ already contains files (unless --overwrite)
+#      a. Skip it if images/full/ already contains at least as many files as the zip (unless
+#         --overwrite). The zip's file count is read from the end of the remote zip, without
+#         downloading the whole thing.
 #      b. Download the zip to a local dir (--download-dir) (rclone copyto)
 #      c. Unzip it to another local dir (--unzip-dir) (the zip contents are at its root, as created by
 #         02_raw-imagery-file-prep/src/10_raw-imagery-thumbnails-and-zip.R), then delete the zip
@@ -21,10 +23,10 @@
 #      own file in a "_partial" folder as it finishes, so progress survives an interrupted run. The
 #      folder is deleted once the full log is written.
 #
-# Note on resuming: a mission is skipped when images/full/ has any files in it. If a run is killed
-# partway through, up to --workers missions may be partially uploaded; re-run them with
-# --overwrite --missions=<ids>. They are among the missions with no file in the "_partial" log folder.
-# (Missions marked "error" in the log are also candidates for this.)
+# Note on resuming: just re-run the same command. Missions whose upload was interrupted have fewer files
+# in images/full/ than in their zip, so they are processed again. The check compares file counts only, so
+# it can't detect an interrupted --overwrite run on a mission that was already complete; re-run those with
+# --overwrite --missions=<ids>.
 #
 # Assumes the rclone remote is already configured on this machine and that `unzip` is installed.
 # If the rclone config is password-protected, run from the command line with `Rscript` (so rclone
@@ -44,7 +46,7 @@
 #     00_set-constants.R.
 #   --dry-run: list the zips and report which missions would be processed or skipped, but do not
 #     download, unzip, or upload anything.
-#   --overwrite: process missions even if images/full/ already has files. Existing files with the
+#   --overwrite: process missions even if images/full/ is already complete. Existing files with the
 #     same name are replaced; other files already in images/full/ are left alone.
 #   --projects: comma-separated project IDs to restrict processing to. Defaults to PROJECT_IDS.
 #     Use --projects=all to process every mission that has an image zip, regardless of project
@@ -70,6 +72,9 @@ source("deploy/drone-imagery-ingestion/00_set-constants.R")
 
 ZIP_PATTERN = "/*/images/*_images.zip"
 FULL_SUBDIR = "full"
+# How much of the end of each zip to read to get its file list (~115 bytes per file, so this covers
+# roughly 70,000 files)
+ZIP_TAIL_BYTES = 8e6
 COMPILED_METADATA_FILENAME = "metadata-missions-compiled.gpkg"
 MISSION_ID_COL = "mission_id"
 PROJECT_ID_COL = "project_id"
@@ -155,6 +160,50 @@ count_remote_files = function(remote_dir) {
   command = paste("rclone lsf", shQuote(remote_dir), "-R --files-only 2>/dev/null")
   listing = suppressWarnings(system(command, intern = TRUE))
   length(listing)
+}
+
+# Count the files (excluding directory entries) listed in the central directory of a zip, given a raw
+# vector of the last bytes of the zip. Returns NA if the full central directory can't be read.
+count_files_in_zip_tail = function(bytes) {
+  signature = function(x) as.raw(c(0x50, 0x4b, x))
+  find_last = function(x) tail(grepRaw(signature(x), bytes, fixed = TRUE, all = TRUE), 1)
+  # Read an n-byte little-endian unsigned integer
+  read_uint = function(pos, n) sum(as.integer(bytes[pos + seq_len(n) - 1]) * 256^(seq_len(n) - 1))
+
+  # The end-of-central-directory record gives the number of entries and the central directory's size.
+  # Large zips also have a zip64 version of it, which takes precedence.
+  eocd = find_last(c(5, 6))
+  if (length(eocd) == 0) return(NA_integer_)
+  eocd64 = find_last(c(6, 6))
+  if (length(eocd64) == 1) {
+    n_entries = read_uint(eocd64 + 32, 8)
+    pos = eocd64 - read_uint(eocd64 + 40, 8)
+  } else {
+    n_entries = read_uint(eocd + 10, 2)
+    pos = eocd - read_uint(eocd + 12, 4)
+  }
+  if (is.na(pos) || pos < 1) return(NA_integer_)
+
+  n_files = 0L
+  for (i in seq_len(n_entries)) {
+    if (!identical(bytes[pos + 0:3], signature(c(1, 2)))) return(NA_integer_)
+    name_length = read_uint(pos + 28, 2)
+    is_dir = bytes[pos + 45 + name_length] == charToRaw("/")
+    if (!is_dir) n_files = n_files + 1L
+    pos = pos + 46 + name_length + read_uint(pos + 30, 2) + read_uint(pos + 32, 2)
+  }
+  n_files
+}
+
+# Count the files in a remote zip by reading only the end of it (NA if that fails)
+count_remote_zip_files = function(remote_zip) {
+  command = paste("rclone cat --offset", format(-ZIP_TAIL_BYTES, scientific = FALSE), shQuote(remote_zip))
+  con = pipe(command, "rb")
+  on.exit(close(con))
+  chunks = list()
+  while (length(chunk <- readBin(con, "raw", n = 1e6)) > 0) chunks[[length(chunks) + 1]] = chunk
+  if (length(chunks) == 0) return(NA_integer_)
+  tryCatch(count_files_in_zip_tail(do.call(c, chunks)), error = function(e) NA_integer_)
 }
 
 # Unzip one mission's image zip to images/full/ on the remote. Returns a one-row tibble describing
@@ -301,27 +350,57 @@ if (nrow(zips) == 0) stop("No image zips to process under ", REMOTE_PATH)
 cat("Found", nrow(zips), "mission image zips\n\n")
 
 
-# 2. Decide which missions to skip because images/full/ already has files
-if (OVERWRITE) {
-  zips$n_existing_full = NA_integer_
-} else {
+# 2. Decide which missions to skip because images/full/ already has all of the zip's files
+zips$n_existing_full = NA_integer_
+zips$n_in_zip = NA_integer_
+if (!OVERWRITE) {
   cat("Checking for existing images/", FULL_SUBDIR, "/ folders...\n", sep = "")
   zips$n_existing_full = future_map_int(
     zips$mission_id,
     ~ count_remote_files(paste0(REMOTE_PATH, .x, "/images/", FULL_SUBDIR, "/")),
     .progress = TRUE
   )
+
+  # Only missions that already have files need to be compared against their zip
+  has_files = zips$n_existing_full > 0
+  cat("\nComparing", sum(has_files), "existing folder(s) to the file counts in their zips...\n")
+  zips$n_in_zip[has_files] = future_map_int(
+    paste0(REMOTE_PATH, zips$zip_path[has_files]),
+    count_remote_zip_files,
+    .progress = TRUE
+  )
+  unreadable = zips$mission_id[has_files & is.na(zips$n_in_zip)]
+  if (length(unreadable) > 0) {
+    stop(
+      "Could not read the zip's file list for mission(s): ", paste(unreadable, collapse = ", "),
+      ". Re-run to try again, or process them with --overwrite --missions=<ids>"
+    )
+  }
 }
-to_skip = zips |> filter(!is.na(n_existing_full) & n_existing_full > 0)
-to_process = zips |> filter(is.na(n_existing_full) | n_existing_full == 0) |> head(LIMIT)
+zips = zips |>
+  mutate(
+    existing = case_when(
+      is.na(n_existing_full) ~ "not checked",
+      n_existing_full == 0 ~ "none",
+      n_existing_full < n_in_zip ~ "incomplete",
+      TRUE ~ "complete"
+    )
+  )
+to_skip = zips |> filter(existing == "complete")
+incomplete = zips |> filter(existing == "incomplete")
+to_process = zips |> filter(existing != "complete") |> head(LIMIT)
 
 cat("\nMissions to process:", nrow(to_process), "\n")
-cat("Missions skipped (images/", FULL_SUBDIR, "/ already has files): ", nrow(to_skip), "\n", sep = "")
+cat("Missions skipped (images/", FULL_SUBDIR, "/ is complete): ", nrow(to_skip), "\n", sep = "")
+cat("Missions with an incomplete images/", FULL_SUBDIR, "/: ", nrow(incomplete), "\n", sep = "")
+if (nrow(incomplete) > 0) {
+  cat(paste0("  ", incomplete$mission_id, ": ", incomplete$n_existing_full, " of ", incomplete$n_in_zip, " files\n"), sep = "")
+}
 
 log_df = to_skip |>
   transmute(
-    mission_id, zip_path, status = "skipped (full/ already has files)",
-    n_zip_entries = NA_integer_, n_files_uploaded = NA_integer_, minutes = NA_real_,
+    mission_id, zip_path, status = "skipped (full/ is complete)",
+    n_zip_entries = n_in_zip, n_files_uploaded = NA_integer_, minutes = NA_real_,
     error = NA_character_
   )
 
@@ -330,7 +409,10 @@ if (DRY_RUN) {
   print(to_process$mission_id)
   log_df = bind_rows(
     log_df,
-    to_process |> transmute(mission_id, zip_path, status = "would process (dry run)")
+    to_process |> transmute(
+      mission_id, zip_path, n_zip_entries = n_in_zip,
+      status = if_else(existing == "incomplete", "would process, incomplete (dry run)", "would process (dry run)")
+    )
   )
 } else {
   # 3. Process missions in parallel. Each writes its own log row, so progress survives an interruption
@@ -358,7 +440,9 @@ if (DRY_RUN) {
 }
 
 
-# 4. Write log and summarize
+# 4. Write log and summarize. n_existing_full is the number of files that were already in images/full/
+# before this run (NA with --overwrite).
+log_df = log_df |> left_join(select(zips, mission_id, n_existing_full), by = "mission_id")
 write_csv(log_df, LOG_FILEPATH)
 unlink(PARTIAL_LOG_DIR, recursive = TRUE)
 cat("\nSummary:\n")
