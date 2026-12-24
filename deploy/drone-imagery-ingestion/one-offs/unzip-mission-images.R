@@ -9,8 +9,8 @@
 #      keep only missions whose project_id is in PROJECT_IDS (skipped with --projects=all)
 #   3. For each mission:
 #      a. Skip it if images/full/ already contains files (unless --overwrite)
-#      b. Download the zip to a local temp dir (rclone copyto)
-#      c. Unzip it locally (the zip contents are at its root, as created by
+#      b. Download the zip to a local dir (--download-dir) (rclone copyto)
+#      c. Unzip it to another local dir (--unzip-dir) (the zip contents are at its root, as created by
 #         02_raw-imagery-file-prep/src/10_raw-imagery-thumbnails-and-zip.R), then delete the zip
 #      c2. Strip the IFD1 block (embedded thumbnail) from each JPG with exiftool, in place, since
 #          images with it don't open well in some viewers
@@ -37,7 +37,7 @@
 # Usage (from the repo root):
 #   Rscript deploy/drone-imagery-ingestion/one-offs/unzip-mission-images.R \
 #     [remote_path] [--dry-run] [--overwrite] [--projects=20260520-0011] [--missions=000001,000002]
-#     [--limit=N] [--workers=4]
+#     [--limit=N] [--workers=4] [--download-dir=/path/a] [--unzip-dir=/path/b]
 #
 #   remote_path: rclone remote path containing the mission folders, e.g.
 #     "js2s3:/ofo-public/drone/missions_03/". Defaults to RCLONE_REMOTE:REMOTE_MISSIONS_DIR from
@@ -52,6 +52,12 @@
 #   --missions: comma-separated mission IDs to further restrict processing to.
 #   --limit: process at most N missions (after filtering and skipping); useful for a test run.
 #   --workers: number of missions to process in parallel (default 4). Use fewer if local disk is tight.
+#   --download-dir: local directory to download the zips to. Defaults to TEMPDIR from
+#     00_set-constants.R. Needs space for up to --workers zips at once.
+#   --unzip-dir: local directory to unzip the images to (and upload them from). Defaults to TEMPDIR.
+#     Needs space for up to --workers unzipped missions at once, and gets the most disk I/O.
+#     In both directories, files go in an "unzip-mission-images" subfolder, and each mission's files
+#     are deleted when it finishes. Logs are always written under TEMPDIR.
 
 library(sf)
 library(tidyverse)
@@ -102,7 +108,20 @@ REMOTE_PATH = if (length(positional_args) > 0) {
 # Ensure trailing slash so relative paths join cleanly
 if (!endsWith(REMOTE_PATH, "/")) REMOTE_PATH = paste0(REMOTE_PATH, "/")
 
+# Logs and the compiled metadata go here
 WORK_DIR = file.path(TEMPDIR, "unzip-mission-images")
+
+# Zips and unzipped images go in subfolders of the chosen directories. The subfolders matter because
+# mission folders within them are recursively deleted, so they must not be the user's own folders.
+get_dir_flag = function(args, flag) {
+  dir = get_flag_value(args, flag)
+  if (is.null(dir)) return(TEMPDIR)
+  if (dir == "") stop(flag, " must not be empty")
+  path.expand(dir)
+}
+DOWNLOAD_DIR = file.path(get_dir_flag(args, "--download-dir"), "unzip-mission-images", "zips")
+UNZIP_DIR = file.path(get_dir_flag(args, "--unzip-dir"), "unzip-mission-images", "unzipped")
+
 LOG_FILEPATH = file.path(
   WORK_DIR,
   paste0("unzip-images-log_", format(Sys.time(), "%Y%m%d-%H%M%S"), ".csv")
@@ -124,7 +143,9 @@ cat("Overwrite:", OVERWRITE, "\n")
 cat("Project IDs:", paste(PROJECT_IDS, collapse = ", "), "\n")
 cat("Mission filter:", if (is.null(MISSION_FILTER)) "none" else paste(MISSION_FILTER, collapse = ", "), "\n")
 cat("Limit:", LIMIT, "\n")
-cat("Workers:", N_WORKERS, "\n\n")
+cat("Workers:", N_WORKERS, "\n")
+cat("Download dir:", DOWNLOAD_DIR, "\n")
+cat("Unzip dir:", UNZIP_DIR, "\n\n")
 
 
 # ---- Functions
@@ -138,14 +159,14 @@ count_remote_files = function(remote_dir) {
 
 # Unzip one mission's image zip to images/full/ on the remote. Returns a one-row tibble describing
 # what happened.
-unzip_mission_images = function(zip_rel_path, remote_path, work_dir, rclone_flags) {
+unzip_mission_images = function(zip_rel_path, remote_path, download_dir, unzip_dir, rclone_flags) {
   mission_id = str_split_i(zip_rel_path, "/", 1)
   remote_zip = paste0(remote_path, zip_rel_path)
   remote_full_dir = paste0(remote_path, mission_id, "/images/", FULL_SUBDIR, "/")
 
-  mission_work_dir = file.path(work_dir, mission_id)
-  local_zip = file.path(mission_work_dir, basename(zip_rel_path))
-  local_unzip_dir = file.path(mission_work_dir, "unzipped")
+  local_zip_dir = file.path(download_dir, mission_id)
+  local_zip = file.path(local_zip_dir, basename(zip_rel_path))
+  local_unzip_dir = file.path(unzip_dir, mission_id)
 
   started = Sys.time()
   n_zip_entries = NA_integer_
@@ -153,7 +174,8 @@ unzip_mission_images = function(zip_rel_path, remote_path, work_dir, rclone_flag
 
   result = tryCatch(
     {
-      unlink(mission_work_dir, recursive = TRUE, force = TRUE)
+      unlink(c(local_zip_dir, local_unzip_dir), recursive = TRUE, force = TRUE)
+      dir.create(local_zip_dir, recursive = TRUE, showWarnings = FALSE)
       dir.create(local_unzip_dir, recursive = TRUE, showWarnings = FALSE)
 
       # Download the zip
@@ -205,7 +227,7 @@ unzip_mission_images = function(zip_rel_path, remote_path, work_dir, rclone_flag
     }
   )
 
-  unlink(mission_work_dir, recursive = TRUE, force = TRUE)
+  unlink(c(local_zip_dir, local_unzip_dir), recursive = TRUE, force = TRUE)
 
   result |>
     mutate(
@@ -314,10 +336,16 @@ if (DRY_RUN) {
   # 3. Process missions in parallel. Each writes its own log row, so progress survives an interruption
   # without the workers sharing a file.
   dir.create(PARTIAL_LOG_DIR, showWarnings = FALSE)
+  for (dir in c(DOWNLOAD_DIR, UNZIP_DIR)) {
+    dir.create(dir, recursive = TRUE, showWarnings = FALSE)
+    if (file.access(dir, mode = 2) != 0) stop("Cannot create or write to directory: ", dir)
+  }
   results = future_map(
     to_process$zip_path,
     function(zip_path) {
-      res = unzip_mission_images(zip_path, REMOTE_PATH, WORK_DIR, RCLONE_TRANSFER_FLAGS)
+      res = unzip_mission_images(
+        zip_path, REMOTE_PATH, DOWNLOAD_DIR, UNZIP_DIR, RCLONE_TRANSFER_FLAGS
+      )
       write_csv(res, file.path(PARTIAL_LOG_DIR, paste0(res$mission_id, ".csv")))
       if (res$status == "error") message("ERROR in mission ", res$mission_id, ": ", res$error)
       res
