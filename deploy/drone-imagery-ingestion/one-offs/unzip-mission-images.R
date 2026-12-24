@@ -197,7 +197,7 @@ count_files_in_zip_tail = function(bytes) {
 
 # Count the files in a remote zip by reading only the end of it (NA if that fails)
 count_remote_zip_files = function(remote_zip) {
-  command = paste("rclone cat --offset", format(-ZIP_TAIL_BYTES, scientific = FALSE), shQuote(remote_zip))
+  command = paste("rclone cat --tail --offset", format(ZIP_TAIL_BYTES, scientific = FALSE), shQuote(remote_zip))
   con = pipe(command, "rb")
   on.exit(close(con))
   chunks = list()
